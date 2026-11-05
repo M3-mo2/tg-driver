@@ -198,7 +198,7 @@ async def test_buttons_snapshot_and_capture(driver: Driver) -> None:
     async with driver:
         await driver.start()
         driver.capture("after_start")
-    recs = [r for r in driver.transcript.records if r["kind"] == "capture"]
+    recs = [r for r in driver.recorder.records if r["kind"] == "capture"]
     assert recs and recs[0]["name"] == "after_start"
     assert recs[0]["message"]["text"].startswith("Welcome")
 
@@ -207,11 +207,11 @@ async def test_buttons_snapshot_and_capture(driver: Driver) -> None:
 async def test_transcript_records_sent_and_received(driver: Driver) -> None:
     async with driver:
         await driver.start()
-    kinds = [r["kind"] for r in driver.transcript.records]
+    kinds = [r["kind"] for r in driver.recorder.records]
     assert "meta" in kinds
     assert "event" in kinds
     assert "message" in kinds
-    directs = [r["direction"] for r in driver.transcript.records if r["kind"] == "message"]
+    directs = [r["direction"] for r in driver.recorder.records if r["kind"] == "message"]
     assert "out" in directs and "in" in directs
 
 
@@ -224,8 +224,29 @@ async def test_transcript_redacts_secrets_from_session() -> None:
     driver = Driver(make_profile(policy=_fast_policy()), client=client)
     async with driver:
         await driver.send("hi")
-    blob = repr(driver.transcript.records)
+    blob = repr(driver.recorder.records)
     assert "1" + "A" * 300 not in blob
+
+
+@pytest.mark.asyncio
+async def test_transcript_returns_all_seen_messages(driver: Driver) -> None:
+    async with driver:
+        await driver.start()
+        await driver.tap(index=0)
+    msgs = driver.transcript()
+    assert len(msgs) >= 3  # outbound /start, menu, workspaces screen
+    assert any(m.out for m in msgs)
+    assert any(not m.out for m in msgs)
+
+
+@pytest.mark.asyncio
+async def test_last_returns_n_inbound(driver: Driver) -> None:
+    async with driver:
+        await driver.start()
+        await driver.tap(index=0)
+    assert len(driver.last(1)) == 1
+    assert "Workspaces" in driver.last(1)[0].text
+    assert len(driver.last(2)) == 2
 
 
 @pytest.mark.asyncio

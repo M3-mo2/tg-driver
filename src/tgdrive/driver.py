@@ -58,7 +58,7 @@ class Driver:
         *,
         client_factory: ClientFactory | None = None,
         client: MTProtoClient | None = None,
-        transcript: Transcript | None = None,
+        recorder: Transcript | None = None,
         redactor: Redactor | None = None,
         confirm_mutating: Callable[[str], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -70,7 +70,7 @@ class Driver:
         self._client: MTProtoClient | None = client
         self._own_client = client is None
         self.redactor = redactor or Redactor()
-        self.transcript = transcript or Transcript(redactor=self.redactor)
+        self.recorder = recorder or Transcript(redactor=self.redactor)
         self._confirm_mutating = confirm_mutating
         self._clock = clock
 
@@ -93,7 +93,7 @@ class Driver:
         if self._client.session_secret():
             self.redactor.add_secret(self._client.session_secret())
         self._me = await self._client.get_me()
-        self.transcript.meta(
+        self.recorder.meta(
             event="start",
             profile=self.profile.name,
             target=self.profile.peer,
@@ -123,8 +123,8 @@ class Driver:
             return []
         return self._inbound[-n:]
 
-    def transcript_messages(self) -> list[Message]:
-        """Every message seen this run, in order."""
+    def transcript(self) -> list[Message]:
+        """Every message seen this run, in order, as structured objects."""
 
         return list(self._all)
 
@@ -174,16 +174,16 @@ class Driver:
         await self._rate_limit()
         assert self._client is not None
         sent_at = utcnow()
-        self.transcript.event("send", text=text, reply_to=reply_to)
+        self.recorder.event("send", text=text, reply_to=reply_to)
         try:
             out = await self._client.send_message(self.profile.peer, text)
         except MTProtoRefused as exc:
-            self.transcript.result({"action": "send", "ok": False, "error": str(exc)})
+            self.recorder.result({"action": "send", "ok": False, "error": str(exc)})
             raise TelegramRefused(str(exc)) from exc
         self._send_count += 1
         self._last_send_at = self._clock()
         self._record(out, inbound=False)
-        self.transcript.event("sent", message_id=out.id, sent_at=sent_at.isoformat())
+        self.recorder.event("sent", message_id=out.id, sent_at=sent_at.isoformat())
 
         reply = Reply(sent_at=sent_at)
         if expect_reply:
@@ -192,7 +192,7 @@ class Driver:
             reply.messages = got
             reply.no_reply = not got
             reply.received_at = utcnow() if got else None
-            self.transcript.result(
+            self.recorder.result(
                 {
                     "action": "send",
                     "ok": bool(got),
@@ -237,7 +237,7 @@ class Driver:
         assert screen is not None and self._client is not None
 
         sent_at = utcnow()
-        self.transcript.event(
+        self.recorder.event(
             "tap",
             index=btn.index,
             label=btn.label,
@@ -248,7 +248,7 @@ class Driver:
         try:
             await self._client.press_callback(self.profile.peer, screen.id, btn.data.encode())
         except MTProtoRefused as exc:
-            self.transcript.result({"action": "tap", "ok": False, "error": str(exc)})
+            self.recorder.result({"action": "tap", "ok": False, "error": str(exc)})
             raise TelegramRefused(str(exc)) from exc
 
         reply = Reply(sent_at=sent_at)
@@ -257,7 +257,7 @@ class Driver:
         reply.messages = got
         reply.no_reply = not got
         reply.received_at = utcnow() if got else None
-        self.transcript.result(
+        self.recorder.result(
             {
                 "action": "tap",
                 "ok": bool(got),
@@ -282,12 +282,12 @@ class Driver:
             got = await self._pump(0.0, wait_for_inbound=False)
             for msg in got:
                 if predicate(msg):
-                    self.transcript.result(
+                    self.recorder.result(
                         {"action": "wait_for", "ok": True, "message_id": msg.id}
                     )
                     return msg
             if self._clock() >= deadline:
-                self.transcript.result({"action": "wait_for", "ok": False, "no_reply": True})
+                self.recorder.result({"action": "wait_for", "ok": False, "no_reply": True})
                 raise NoReply(f"no message matched within {to}s")
             await asyncio.sleep(_POLL_INTERVAL_S)
 
@@ -326,7 +326,7 @@ class Driver:
         """Snapshot the current screen into the transcript under *name*."""
 
         screen = self.last_screen()
-        self.transcript.capture(name, screen)
+        self.recorder.capture(name, screen)
         return screen
 
     # -- internals -------------------------------------------------------------
@@ -366,7 +366,7 @@ class Driver:
             self._last_seen_id = msg.id
         if inbound:
             self._inbound.append(msg)
-        self.transcript.message(msg, direction="in" if inbound else "out")
+        self.recorder.message(msg, direction="in" if inbound else "out")
 
     async def _pump(self, timeout: float, *, wait_for_inbound: bool) -> list[Message]:
         """Fetch new messages for up to *timeout* seconds.

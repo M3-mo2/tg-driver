@@ -62,7 +62,7 @@ def build_driver(transcript_path: Path) -> Driver:
         handler=demo_handler,
         peer=UserInfo(id=2000, username="demo_bot", is_bot=True),
     )
-    return Driver(profile, client=client, transcript=transcript)
+    return Driver(profile, client=client, recorder=transcript)
 
 
 async def main() -> int:

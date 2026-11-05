@@ -124,7 +124,7 @@ capture --as after_workspace
     assert [r.step for r in results] == [
         "send", "expect", "expect", "tap", "expect", "expect", "capture",
     ]
-    captures = [r for r in driver.transcript.records if r["kind"] == "capture"]
+    captures = [r for r in driver.recorder.records if r["kind"] == "capture"]
     assert captures[0]["name"] == "after_workspace"
 
 

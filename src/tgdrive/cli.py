@@ -82,7 +82,7 @@ def _make_driver(args, profile: Profile, *, confirm=None) -> Driver:
     return Driver(
         profile,
         client_factory=factory,
-        transcript=transcript,
+        recorder=transcript,
         confirm_mutating=confirm,
     )
 
@@ -203,7 +203,7 @@ async def _read(args) -> int:
     driver = _make_driver(args, profile)
     async with driver:
         await driver.refresh()
-        msgs = driver.transcript_messages()
+        msgs = driver.transcript()
         msgs = [m for m in msgs if not m.out]
         msgs = msgs[-args.last:] if args.last else msgs
         payload = {"profile": profile.name, "messages": [m.to_dict() for m in msgs]}

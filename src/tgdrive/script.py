@@ -235,14 +235,14 @@ class ScriptRunner:
         self.results: list[StepResult] = []
 
     async def run(self, script: Script) -> list[StepResult]:
-        self.driver.transcript.event("script-start", path=str(script.path) if script.path else None)
+        self.driver.recorder.event("script-start", path=str(script.path) if script.path else None)
         for step in script.steps:
             result = await self._run_step(step)
             self.results.append(result)
-            self.driver.transcript.result({"action": "script-step", **result.to_dict()})
+            self.driver.recorder.result({"action": "script-step", **result.to_dict()})
             if not result.ok and self.stop_on_failure:
                 raise _failure_for(step, result)
-        self.driver.transcript.event("script-done", steps=len(self.results))
+        self.driver.recorder.event("script-done", steps=len(self.results))
         return self.results
 
     async def _run_step(self, step: Step) -> StepResult:
