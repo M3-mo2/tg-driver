@@ -1,0 +1,32 @@
+# Example tgdrive profile — PLACEHOLDERS ONLY. Copy to your state dir and edit.
+#
+# Place it at:  ~/.hermes/tgdriver/profiles/<name>.yaml
+# Then:         tgdrive doctor --profile <name>
+#
+# NO SECRETS BELONG IN A PROFILE. api_id/api_hash live in the environment
+# (TGDRIVE_API_ID / TGDRIVE_API_HASH); sessions live under
+# ~/.hermes/tgdriver/session/. A profile that names any of those keys is refused
+# on load.
+
+# The bot's @username, with or without the leading "@".
+username: example_bot
+
+# Free-text label, for output only.
+display_name: Example bot
+
+# The operator's own numeric Telegram user id (optional). Used only for display.
+operator_user_id: 123456789
+
+policy:
+  # SAFE DEFAULT. Which steps may create real state (create/publish/delete).
+  # A step must be marked `tap --mutating` AND this must be true to run.
+  allow_mutating: false
+
+  # Minimum seconds between two sends. Never hammer a real chat.
+  min_send_interval_s: 1.0
+
+  # Hard cap on sends per run, so a test cannot flood.
+  max_sends_per_run: 50
+
+  # Default timeout (seconds) waiting for a reply before reporting `no_reply`.
+  default_timeout_s: 30.0

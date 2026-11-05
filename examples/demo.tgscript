@@ -1,0 +1,22 @@
+# A short end-to-end flow, expressed as data.
+#
+# It runs against any bot whose opening menu has a "Workspaces"-style section,
+# by adjusting the labels. The committed transcript beside it
+# (demo.transcript.jsonl) was produced by driving the in-memory fake transport
+# through the real Driver + ScriptRunner — never by hand, and never claimed to be
+# a live run. See docs/SCRIPTING.md.
+
+send /start
+expect --contains "Welcome"
+expect --buttons 2
+expect --has-button "📦 Workspaces"
+
+tap --label "📦 Workspaces"
+expect --contains "demo"
+expect --buttons-at-least 1
+capture --as workspaces_screen
+
+tap --label "⬅️ Back"
+expect --contains "Welcome"
+expect --buttons 2
+capture --as back_at_menu

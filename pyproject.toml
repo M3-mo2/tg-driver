@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tgdrive"
+version = "0.1.0"
+description = "A generic, reusable Telegram bot driver: act as a real user over MTProto."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "MoHaMeD", email = "macrogemini27@gmail.com" }]
+keywords = ["telegram", "mtproto", "telethon", "testing", "automation"]
+dependencies = [
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+live = ["telethon>=1.36"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+tgdrive = "tgdrive.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "live: opt-in live test that talks to Telegram (needs TGDRIVE_LIVE=1)",
+]

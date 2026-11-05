@@ -1,0 +1,26 @@
+# --- secrets and sessions: NEVER commit these --------------------------------
+*.session
+*.session-journal
+/session/
+/profiles/
+/transcripts/
+/logs/
+*.tgscript.out
+.env
+.env.*
+api_hash.txt
+
+# --- runtime state (lives under ~/.hermes/tgdriver, never in the repo) -------
+/state/
+
+# --- python ------------------------------------------------------------------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
