@@ -5,8 +5,9 @@ so they are defined once, here, and never re-derived at a call site.
 
 Exit codes
 ----------
-* ``0`` — ok.
-* ``2`` — assertion failed / ``no_reply`` (a step produced no reply in time).
+* ``0`` — ok: the screen moved (``new_message``) or an in-place ``edited``.
+* ``2`` — assertion failed / ``no_change`` (the screen was byte-identical after
+  the timeout). An edit is *never* exit 2.
 * ``3`` — refused by Telegram (the transport itself said no).
 * ``4`` — config / session problem (bad profile, missing session, missing API
   credentials).
@@ -41,6 +42,17 @@ class NoReply(TgdriveError):
 
 class Refused(TgdriveError):
     """An assertion or expectation failed. Exit ``2``."""
+
+    exit_code = 2
+
+
+class NoChange(Refused):
+    """The screen did not change within the timeout.
+
+    This is the honest successor to ``no_reply`` for an action that expected the
+    screen to move: an **in-place edit** is a change, so this is raised only when
+    the screen is byte-identical (id/text/buttons/edit_date all unchanged).
+    """
 
     exit_code = 2
 

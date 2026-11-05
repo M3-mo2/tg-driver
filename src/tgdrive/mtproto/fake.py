@@ -53,6 +53,11 @@ class FakeMTProtoClient:
     fail_callback: str | None = None
     session_string: str | None = "fake-session-not-a-real-secret"
     commands: list[str] = field(default_factory=list)
+    # How the bot answers a button: ``True`` (default) edits the pressed message
+    # in place — the same id, new content, ``edit_date`` set — exactly what the
+    # measured target bot does. ``False`` appends a fresh message each time (the
+    # old double; kept so a test can pin the difference).
+    edit_in_place: bool = True
 
     # -- recorded interactions (assertion surface for tests) -------------------
     sent: list[tuple[str, str]] = field(default_factory=list)
@@ -80,13 +85,22 @@ class FakeMTProtoClient:
         self._next_id += 1
         return self._next_id
 
-    def _emit_screen(self, screen: Screen) -> Message:
+    def _emit_screen(self, screen: Screen, *, edit_id: int | None = None) -> Message:
         text, buttons = screen
+        now = datetime.now(timezone.utc)
+        if edit_id is not None and self.edit_in_place and edit_id in self._msgs:
+            msg = self._msgs[edit_id]
+            msg.text = text
+            msg.buttons = list(buttons)
+            # An edit keeps the creation ``ts`` and sets ``edit_date``. This is
+            # the exact shape the measured target bot produces.
+            msg.edit_date = now
+            return msg
         msg = Message(
             id=self._new_id(),
             text=text,
             buttons=list(buttons),
-            ts=datetime.now(timezone.utc),
+            ts=now,
             from_=self.peer,
             out=False,
         )
@@ -98,6 +112,11 @@ class FakeMTProtoClient:
         """Inject an unsolicited message (as if the bot spoke on its own)."""
 
         return self._emit_screen((text, buttons or []))
+
+    def push_edit(self, message_id: int, text: str, buttons: list[Button] | None = None) -> Message:
+        """Edit an existing message in place (same id, ``edit_date`` set)."""
+
+        return self._emit_screen((text, buttons or []), edit_id=message_id)
 
     # -- seam ------------------------------------------------------------------
 
@@ -144,7 +163,9 @@ class FakeMTProtoClient:
         trigger = "cb:" + data.decode("utf-8", errors="replace")
         screen = self.handler(trigger) if self.handler else None
         if screen is not None:
-            self._emit_screen(screen)
+            # A real inline bot edits the message the button lives on. The fake
+            # mirrors that by default so navigation tests exercise the edit path.
+            self._emit_screen(screen, edit_id=message_id)
 
     async def get_commands(self, peer: str) -> list[str]:
         await self.resolve(peer)
