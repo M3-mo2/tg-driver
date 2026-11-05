@@ -12,7 +12,7 @@ repo shares one fake engine and one fake bot across its tests.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
 
@@ -153,7 +153,12 @@ class FakeMTProtoClient:
         await self.resolve(peer)
         items = sorted(self._msgs.values(), key=lambda m: m.id)
         items = [m for m in items if m.id > min_id]
-        return items[-limit:]
+        # A real transport returns FRESH objects on every fetch; it never hands the
+        # caller the store's own instances. Returning them here would let an
+        # in-place edit mutate a copy the caller already holds — a same-id edit
+        # would then compare equal to itself and stay invisible, which is exactly
+        # the defect the live drive found.
+        return [replace(m, buttons=list(m.buttons)) for m in items[-limit:]]
 
     async def press_callback(self, peer: str, message_id: int, data: bytes) -> None:
         if self.fail_callback is not None:
