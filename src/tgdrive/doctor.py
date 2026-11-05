@@ -167,29 +167,68 @@ def _check_edit_in_place(name: str, root: Path | None, env: dict[str, str], *, t
                     "warn",
                     "no screen with buttons to probe (send /start first)",
                 )
-            button = next(
+            # Never probe a button that is meant to redraw the same screen: a
+            # refresh tap is a genuine ``no_change``, and reading that as "could not
+            # tell" made this diagnostic answer differently depending on where the
+            # session happened to sit. Probe like a navigator: prefer a button that
+            # moves the screen (back / a section), and try a few before giving up.
+            def _score(b) -> int:
+                label = b.label or ""
+                if "رجوع" in label or "back" in label.lower() or "⬅" in label:
+                    return 0
+                if "تحديث" in label or "refresh" in label.lower() or "🔄" in label:
+                    return 2
+                return 1
+
+            if not sorted(
                 (b for b in screen.buttons if b.kind == "callback" and b.data),
-                None,
-            )
-            if button is None:
+                key=_score,
+            ):
                 return Check("edit_in_place", "warn", "no callback button to probe")
-            reply = await driver.tap(index=button.index, timeout=timeout)
-        if reply.before is None or reply.after is None:
-            return Check("edit_in_place", "warn", "no screen observed around the tap")
-        if reply.after.id == reply.before.id and reply.outcome == "edited":
+            saw_new = False
+            tried: set[str] = set()
+            for _ in range(3):
+                # Re-read the screen: a tap may have changed it, and an index taken
+                # from an earlier screen is not a valid target on this one.
+                current = driver.screen()
+                if current is None:
+                    break
+                pool = sorted(
+                    (
+                        b
+                        for b in current.buttons
+                        if b.kind == "callback" and b.data and b.label not in tried
+                    ),
+                    key=_score,
+                )
+                if not pool:
+                    break
+                button = pool[0]
+                tried.add(button.label)
+                reply = await driver.tap(index=button.index, timeout=timeout)
+                if reply.before is None or reply.after is None:
+                    continue
+                if reply.after.id == reply.before.id and reply.outcome == "edited":
+                    return Check(
+                        "edit_in_place",
+                        "info",
+                        "YES — the bot edits its message in place (same id, edit_date set); "
+                        "text assertions may be inapplicable, use --has-button",
+                    )
+                if reply.after.id != reply.before.id:
+                    saw_new = True
+            if saw_new:
+                return Check(
+                    "edit_in_place",
+                    "info",
+                    "no — the bot sends a new message for each screen",
+                )
             return Check(
                 "edit_in_place",
-                "info",
-                "YES — the bot edits its message in place (same id, edit_date set); "
-                "text assertions may be inapplicable, use --has-button",
+                "warn",
+                "no clear signal — every button probed redrew the same screen "
+                "(a refresh-only screen cannot answer this); send /start and retry",
             )
-        if reply.after.id != reply.before.id:
-            return Check(
-                "edit_in_place",
-                "info",
-                "no — the bot sends a new message for each screen",
-            )
-        return Check("edit_in_place", "info", f"no clear signal (outcome={reply.outcome})")
 
     try:
         return asyncio.run(_probe())
