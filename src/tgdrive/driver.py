@@ -541,9 +541,15 @@ class Driver:
         """
 
         assert self._client is not None
-        fetched = await self._client.get_messages(
-            self.profile.peer, limit=_MAX_FETCH, min_id=0
-        )
+        try:
+            fetched = await self._client.get_messages(
+                self.profile.peer, limit=_MAX_FETCH, min_id=0
+            )
+        except MTProtoRefused as exc:
+            # The driver never leaks a transport type. A refusal while fetching —
+            # e.g. the wrong-bot guard, which now fires at session entry because
+            # `__aenter__` primes the screen — is Telegram's own text, restated.
+            raise TelegramRefused(str(exc)) from exc
         changed: list[Message] = []
         for msg in sorted(fetched, key=lambda m: m.id):
             existing = self._known.get(msg.id)

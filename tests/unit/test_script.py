@@ -81,9 +81,24 @@ def test_capture_needs_as() -> None:
         Script.parse("capture\n")
 
 
-def test_wait_needs_match_or_regex() -> None:
-    with pytest.raises(ScriptError, match="--match or --regex"):
-        Script.parse("wait --timeout 5\n")
+def test_wait_defaults_to_waiting_for_change() -> None:
+    # Contract changed: `wait` no longer requires --match/--regex. A bare `wait`
+    # (and `wait --timeout 5`) now waits for the *screen to change*, which is the
+    # primitive an edit-in-place bot needs. The old test asserted the opposite.
+    step = Script.parse("wait --timeout 5\n").steps[0]
+    assert step.kind == "wait"
+    assert step.args.get("changed") is True
+
+    bare = Script.parse("wait\n").steps[0]
+    assert bare.args.get("changed") is True
+
+
+def test_wait_regex_still_validates() -> None:
+    # A text wait is still available: a well-formed --regex parses and does NOT
+    # get the `changed` default (so it keeps scanning new messages).
+    step = Script.parse('wait --regex "ready"\n').steps[0]
+    assert step.args["regex"] == "ready"
+    assert "changed" not in step.args
 
 
 def test_bad_regex_fails() -> None:

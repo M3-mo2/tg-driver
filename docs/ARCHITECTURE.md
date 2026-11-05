@@ -27,6 +27,44 @@ what would go wrong without it".
      core model (Message/Button/Profile/Policy) — knows nothing of transport
 ```
 
+## The screen model — the driver's unit of observation
+
+The driver does **not** observe "the newest message". It observes a **screen**:
+the latest inbound message's `(id, text, buttons, edit_date, ts)`. A change is
+*any* difference in that tuple, and — this is the change that matters — an
+**edit in place** is a change. A bot that mutates the message it already sent
+keeps the same `id` and sets `edit_date`; a driver that waits for a *new* id
+cannot see such a bot at all.
+
+This is a real architectural change, not a rendering tweak. It was forced by a
+live drive of a real inline bot, where every successful navigation mutates the
+existing message. So:
+
+* the driver keeps `_observations` (every inbound screen state, in arrival
+  order) and `_inbound` (the current state of each distinct id);
+* `tap`/`send` classify their outcome as `new_message` / `edited` / `no_change`;
+  `no_reply` survives only as a synonym of `no_change` — **an edit is never a
+  no-reply**;
+* `wait_changed` captures a baseline fingerprint and waits for it to differ;
+* `read` is floored to the session (or the last action), so it can no longer
+  hand back arbitrarily old history.
+
+To make an edit visible the fetch is a **window re-scan** (not `min_id`-bounded)
+whose results are compared on `content_fingerprint()`. A transport must return
+**fresh** objects on every fetch; a fake that hands back the store's own
+instances would let an in-place edit mutate the copy the driver already holds,
+and a same-id edit would compare equal to itself.
+
+### Why the transcript is still the ground truth
+
+The screen model is a *derived, in-memory view*; the transcript is the
+**append-only record** of every observation, action and verdict. The screen can
+be recomputed from the transcript, never the other way round — so honesty is
+preserved: an edit is recorded as an edit (`edited: true` plus the new state),
+a `no_change` is recorded as such, and `replay` re-reads the same facts the
+driver acted on. Redaction happens on the way *in*, so the transcript is safe
+to keep and is the artifact a reviewer inspects.
+
 ## Seam #1 — the transport (`mtproto/base.py`)
 
 **What:** a `typing.Protocol`, `MTProtoClient`, with six async methods
