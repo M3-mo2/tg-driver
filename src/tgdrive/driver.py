@@ -215,23 +215,37 @@ class Driver:
         since: Any = None,
         min_id: int | None = None,
     ) -> list[Message]:
-        """Inbound messages for ``read``, floored to the session/action by default.
+        """Inbound messages for ``read``, floored to the attached screen by default.
 
-        ``since`` may be a ``datetime``, the string ``"action"`` (the last send
-        or tap), or ``None`` for the session floor. ``min_id`` overrides the
-        timestamp floor with an id floor. The default **never** returns messages
-        older than the session start — that was the stale-history defect.
+        The default window is **since the screen the driver attached to**: the id of
+        the newest inbound message at first sight. A message from days ago sits well
+        below it and stays excluded (the stale-history defect), while the screen the
+        user is currently inside — created before this process started — is included.
+        Flooring on the process start time instead made ``read`` return nothing for a
+        screen ``screen`` could plainly see.
+
+        ``since`` may be a ``datetime`` (an explicit window, which also lifts the id
+        floor), the string ``"action"`` (the last send or tap), or ``None`` for the
+        default. ``min_id`` overrides the id floor explicitly.
         """
 
-        floor = self._floor
+        # Two rules, both wanted, and they pull opposite ways:
+        #   * a message from days ago must not come back (the stale-history defect);
+        #   * the screen the user is inside - created before this process attached -
+        #     must come back, because reading it is the entire point.
+        # So: drop what predates this run, and always keep the newest inbound message,
+        # which *is* the screen the user is looking at.
+        floor: Any = self._floor
         if since == "action":
             floor = self._last_action_at - _FLOOR_GRACE
         elif since is not None:
             floor = since
+        current_id = self._latest_inbound().id if self._latest_inbound() is not None else None
         into = [
             m
             for m in sorted(self._inbound.values(), key=lambda m: m.id)
-            if (m.edit_date or m.ts) >= floor and (min_id is None or m.id > min_id)
+            if ((m.edit_date or m.ts) >= floor or (current_id is not None and m.id == current_id))
+            and (min_id is None or m.id >= min_id)
         ]
         if last:
             into = into[-last:]
