@@ -22,4 +22,14 @@ capture --as workspaces
 tap --label "📦 test"
 expect --buttons-at-least 1
 expect --has-button "🔌 المنافذ"
+# Text assertions. They only pass because the driver flattens the bot's rich-message body
+# into Message.text; before that fix this bot reported no text at all, so these lines are
+# the regression guard for it. Both anchors were read off the live bot.
+expect --contains "أنت داخل مساحة العمل"
 capture --as workspace
+
+# And the workspaces list is a rich message too - a table, with a pagination footer.
+tap --label "📦 المساحات"
+expect --buttons-at-least 1
+expect --contains "صفحة"
+capture --as workspaces_list
