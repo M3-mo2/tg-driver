@@ -52,6 +52,77 @@ def _require_telethon():
         ) from exc
 
 
+# -- rich messages ---------------------------------------------------------------
+#
+# A Telegram *rich* message carries its visible content in ``rich_message`` (a list of
+# blocks) while ``text``/``message`` stay EMPTY. Reading only the convenience field made
+# every rich screen look blank. These helpers recover the text generically, so a block
+# type added in future still yields something rather than silently nothing.
+
+# Attributes a rich text node or block may carry its content in, most specific first.
+_TEXT_ATTRS = (
+    "text",
+    "texts",
+    "items",
+    "rows",
+    "cells",
+    "parts",
+    "caption",
+    "title",
+    "content",
+    "quote",
+    "code",
+    "value",
+)
+
+
+def _flatten(node: Any, depth: int = 0) -> str:
+    """Best-effort plain text from any Telethon rich node, without duplicating content."""
+
+    if node is None or depth > 6:
+        return ""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, (int, float)):
+        return str(node)
+    if isinstance(node, (list, tuple)):
+        return "".join(_flatten(x, depth + 1) for x in node)
+
+    for attr in _TEXT_ATTRS:
+        value = getattr(node, attr, None)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (list, tuple, int, float)) or hasattr(value, "__dict__"):
+            got = _flatten(value, depth + 1)
+            if got:
+                return got
+    return ""
+
+
+def _visible_text(msg: Any) -> str:
+    """The visible text of a message, rich or plain.
+
+    Plain messages keep using ``message``/``text``; a rich message is flattened block by
+    block (blank blocks dropped) so the screen reads as it looks.
+    """
+
+    plain = getattr(msg, "message", "") or getattr(msg, "text", "") or ""
+    if plain:
+        return plain
+    rich = getattr(msg, "rich_message", None)
+    if rich is None:
+        return ""
+    blocks = getattr(rich, "blocks", None) or []
+    lines: list[str] = []
+    for block in blocks:
+        got = _flatten(block).strip()
+        if got:
+            lines.append(got)
+    return "\n".join(lines)
+
+
 class TelethonClient:
     """A thin, model-translating wrapper over ``telethon.TelegramClient``."""
 
@@ -180,7 +251,7 @@ class TelethonClient:
         reply_to = getattr(msg, "reply_to_msg_id", None)
         return Message(
             id=int(getattr(msg, "id", 0)),
-            text=getattr(msg, "message", "") or getattr(msg, "text", "") or "",
+            text=_visible_text(msg),
             buttons=buttons,
             ts=ts,
             from_=from_,
