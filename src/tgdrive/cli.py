@@ -6,8 +6,8 @@ parses arguments, loads a profile, builds a driver and renders results — so th
 two can never drift.
 
 Every read command accepts ``--json``. Exit codes are stable so a shell test can
-branch on them: ``0`` ok, ``2`` assertion/``no_reply``, ``3`` refused by
-Telegram, ``4`` config/session problem.
+branch on them: ``0`` ok (incl. an in-place ``edited`` screen), ``2``
+assertion/``no_change``, ``3`` refused by Telegram, ``4`` config/session problem.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from tgdrive.core.errors import (
     TgdriveError,
     exit_code_for,
 )
-from tgdrive.core.models import Message
+from tgdrive.core.models import Message, Screen
 from tgdrive.core.paths import (
     ensure_state_root,
     profile_path,
@@ -43,7 +43,13 @@ from tgdrive.core.redact import Redactor
 from tgdrive.core.transcript import Transcript
 from tgdrive.doctor import diagnose
 from tgdrive.driver import Driver
-from tgdrive.script import Script, ScriptRunner
+from tgdrive.script import Script, ScriptRunner, render_screen
+
+
+def _outcome_exit(outcome: str | None) -> int:
+    """Map a screen-change outcome to a stable exit code."""
+
+    return 2 if outcome == "no_change" else 0
 
 
 # --------------------------------------------------------------------------- #
@@ -127,7 +133,10 @@ def _emit(args, payload: dict, human_lines: list[str]) -> None:
 def _render_message(msg: Message | None, *, verbose: bool = False) -> list[str]:
     if msg is None:
         return ["(no message)"]
-    lines = [f"[{msg.id}] {msg.text}"] if not verbose else [f"[{msg.id}] {msg.text}"]
+    head = f"[{msg.id}] {msg.text}"
+    if msg.edit_date:
+        head += f" (edited {msg.edit_date.isoformat()})"
+    lines = [head]
     for b in msg.buttons:
         kind = b.kind
         extra = f" data={b.data!r}" if b.data is not None else ""
@@ -135,6 +144,24 @@ def _render_message(msg: Message | None, *, verbose: bool = False) -> list[str]:
             extra = f" url={b.url}"
         lines.append(f"    ({b.index}) {b.label} [{kind}]{extra}")
     return lines
+
+
+def _render_reply(reply) -> list[str]:
+    """Render an action outcome honestly: the screen, its buttons, the verdict."""
+
+    outcome = reply.outcome or ("no_change" if reply.no_reply else "new_message")
+    screen = reply.after
+    if screen is None:
+        return [f"{outcome}: no screen received"]
+    lines = [f"{outcome}:"]
+    lines.extend(_render_message(screen.message))
+    return lines
+
+
+def _render_screen(screen: Screen | None) -> list[str]:
+    if screen is None:
+        return ["(no screen)"]
+    return _render_message(screen.message)
 
 
 # --------------------------------------------------------------------------- #
@@ -179,12 +206,8 @@ async def _send(args) -> int:
     driver = _make_driver(args, profile)
     async with driver:
         reply = await driver.send(args.text, timeout=args.timeout)
-        _emit(
-            args,
-            reply.to_dict(),
-            _render_screen(reply.no_reply, reply.messages),
-        )
-        return 0 if not reply.no_reply else 2
+        _emit(args, reply.to_dict(), _render_reply(reply))
+        return _outcome_exit(reply.outcome)
 
 
 async def _start(args) -> int:
@@ -192,26 +215,49 @@ async def _start(args) -> int:
     return await _send(args)
 
 
-def _render_screen(no_reply: bool, messages: list[Message]) -> list[str]:
-    if no_reply or not messages:
-        return ["no_reply: the bot did not answer within the timeout"]
-    return _render_message(messages[-1])
-
-
 async def _read(args) -> int:
     profile = _load_profile(args)
     driver = _make_driver(args, profile)
     async with driver:
         await driver.refresh()
-        msgs = driver.transcript()
-        msgs = [m for m in msgs if not m.out]
-        msgs = msgs[-args.last:] if args.last else msgs
-        payload = {"profile": profile.name, "messages": [m.to_dict() for m in msgs]}
+        since = args.since
+        if since is not None and since != "action":
+            try:
+                since = datetime.fromisoformat(since)
+            except ValueError:
+                raise ConfigError(
+                    f"--since expects 'action' or an ISO-8601 timestamp, got {args.since!r}"
+                )
+            if since.tzinfo is None:
+                since = since.replace(tzinfo=timezone.utc)
+        msgs = driver.read_messages(last=args.last, since=since, min_id=args.min_id)
+        payload = {
+            "profile": profile.name,
+            "floor": driver.floor.isoformat(),
+            "messages": [m.to_dict() for m in msgs],
+        }
         lines: list[str] = []
         for m in msgs:
             lines.extend(_render_message(m))
         _emit(args, payload, lines or ["(no messages)"])
     return 0
+
+
+async def _screen(args) -> int:
+    profile = _load_profile(args)
+    driver = _make_driver(args, profile)
+    async with driver:
+        await driver.refresh()
+        screen = driver.screen()
+        payload = {
+            "profile": profile.name,
+            "screen": screen.to_dict() if screen else None,
+        }
+        if args.json:
+            print(jsonlib.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(render_screen(screen) if screen else "(no screen)")
+    return 0 if screen is not None else 2
 
 
 async def _buttons(args) -> int:
@@ -235,14 +281,34 @@ async def _tap(args) -> int:
         reply = await driver.tap(
             index=args.index, label=args.label, mutating=args.mutating, timeout=args.timeout
         )
-        _emit(args, reply.to_dict(), _render_screen(reply.no_reply, reply.messages))
-        return 0 if not reply.no_reply else 2
+        _emit(args, reply.to_dict(), _render_reply(reply))
+        return _outcome_exit(reply.outcome)
 
 
 async def _wait(args) -> int:
+    from tgdrive.core.errors import NoChange
+
     profile = _load_profile(args)
     driver = _make_driver(args, profile)
     async with driver:
+        if args.match is None and args.regex is None:
+            try:
+                screen = await driver.wait_changed(
+                    contains=args.contains,
+                    has_button=args.has_button,
+                    no_button=args.no_button,
+                    button_count=args.button_count,
+                    buttons_at_least=args.buttons_at_least,
+                    timeout=args.timeout,
+                )
+            except NoChange as exc:
+                _emit(args, {"profile": profile.name, "no_change": True},
+                      [f"no_change: {exc}"])
+                return 2
+            payload = {"profile": profile.name, "outcome": "changed",
+                       "screen": screen.to_dict()}
+            _emit(args, payload, _render_screen(screen))
+            return 0
         msg = await driver.wait_for(
             lambda m: (args.match is None or args.match in m.text)
             and (args.regex is None or _regex_search(args.regex, m.text)),
@@ -323,10 +389,17 @@ def _confirmer(args):
 
 
 def cmd_doctor(args) -> int:
+    if getattr(args, "probe_edits", False):
+        probe_edits = True
+    elif getattr(args, "no_probe_edits", False):
+        probe_edits = False
+    else:
+        probe_edits = not args.no_network
     report = diagnose(
         args.profile,
         root=_root(args),
         check_endpoints=not args.no_network,
+        check_edit_in_place=probe_edits,
     )
     if args.json:
         print(jsonlib.dumps(report.to_dict(), ensure_ascii=False, indent=2))
@@ -420,9 +493,17 @@ def build_parser() -> argparse.ArgumentParser:
     common(p_start)
     p_start.add_argument("--timeout", type=float, default=None)
 
-    p_read = add("read", "read recent messages")
+    p_read = add("read", "read messages since the session started (floored)")
     common(p_read)
-    p_read.add_argument("--last", type=int, default=3)
+    p_read.add_argument("--last", type=int, default=None, help="limit to the last N")
+    p_read.add_argument(
+        "--since", default=None,
+        help="'action' for since the last send/tap, or an ISO-8601 timestamp",
+    )
+    p_read.add_argument("--min-id", type=int, default=None, help="only ids greater than this")
+
+    p_screen = add("screen", "print the current screen (text and buttons)")
+    common(p_screen)
 
     p_btn = add("buttons", "list the buttons on the current screen")
     common(p_btn)
@@ -435,10 +516,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_tap.add_argument("--yes", action="store_true", help="skip the confirmation gate")
     p_tap.add_argument("--timeout", type=float, default=None)
 
-    p_wait = add("wait", "wait for a matching message")
+    p_wait = add("wait", "wait until the screen changes (or a message matches)")
     common(p_wait)
-    p_wait.add_argument("--match", default=None)
+    p_wait.add_argument("--match", default=None, help="legacy: wait for a matching new message")
     p_wait.add_argument("--regex", default=None)
+    p_wait.add_argument("--changed", action="store_true", help="wait for any screen change")
+    p_wait.add_argument("--contains", default=None)
+    p_wait.add_argument("--has-button", default=None)
+    p_wait.add_argument("--no-button", default=None)
+    p_wait.add_argument("--button-count", type=int, default=None)
+    p_wait.add_argument("--buttons-at-least", type=int, default=None)
     p_wait.add_argument("--timeout", type=float, default=30.0)
 
     p_script = add("script", "run a .tgscript file")
@@ -455,6 +542,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--profile", "-p", required=True)
     p_doc.add_argument("--json", action="store_true")
     p_doc.add_argument("--no-network", action="store_true", help="skip the endpoint check")
+    p_doc.add_argument(
+        "--probe-edits", action="store_true",
+        help="also tap once to detect whether the bot edits in place",
+    )
+    p_doc.add_argument(
+        "--no-probe-edits", action="store_true",
+        help="skip the edit-in-place probe even when network is available",
+    )
 
     return parser
 
@@ -468,6 +563,7 @@ _ASYNC = {
     "send": _send,
     "start": _start,
     "read": _read,
+    "screen": _screen,
     "buttons": _buttons,
     "tap": _tap,
     "wait": _wait,

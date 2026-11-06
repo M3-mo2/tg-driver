@@ -174,6 +174,9 @@ class TelethonClient:
         ts = getattr(msg, "date", None) or datetime.now(timezone.utc)
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
+        edit = getattr(msg, "edit_date", None)
+        if edit is not None and edit.tzinfo is None:
+            edit = edit.replace(tzinfo=timezone.utc)
         reply_to = getattr(msg, "reply_to_msg_id", None)
         return Message(
             id=int(getattr(msg, "id", 0)),
@@ -183,6 +186,7 @@ class TelethonClient:
             from_=from_,
             out=bool(getattr(msg, "out", False)),
             reply_to=reply_to,
+            edit_date=edit,
         )
 
     # -- seam ------------------------------------------------------------------

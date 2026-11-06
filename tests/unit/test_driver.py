@@ -97,13 +97,15 @@ async def test_wait_for_finds_pushed_message(driver: Driver) -> None:
 
 @pytest.mark.asyncio
 async def test_wrong_bot_guard_when_peer_mismatch() -> None:
+    # Contract changed: the driver now primes the screen model in __aenter__,
+    # which resolves the peer. A mismatched peer is therefore caught at session
+    # entry (still a Telegram refusal, never a raw transport type).
     client = FakeMTProtoClient(handler=lambda _t: ("x", []))
     prof = make_profile(username="some_other_bot", policy=_fast_policy())
     driver = Driver(prof, client=client)
-    async with driver:
-        # send() resolves the peer; the fake refuses a mismatched username.
-        with pytest.raises(TelegramRefused):
-            await driver.send("hi")
+    with pytest.raises(TelegramRefused):
+        async with driver:
+            pass
 
 
 @pytest.mark.asyncio

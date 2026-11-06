@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from tgdrive.core.models import Button, Message, UserInfo
+from tgdrive.core.models import Button, Message, Screen, UserInfo
 from tgdrive.core.redact import Redactor
 
 
@@ -63,18 +63,24 @@ class Transcript:
             {
                 "kind": "message",
                 "direction": direction,
+                "edited": msg.edit_date is not None,
                 "ts": msg.ts.isoformat(),
                 "message": msg.to_dict(redact=False),
             }
         )
 
-    def capture(self, name: str, msg: Message | None) -> dict[str, Any]:
+    def capture(self, name: str, screen: Any | None) -> dict[str, Any]:
         return self._write(
             {
                 "kind": "capture",
                 "name": name,
                 "ts": _now_iso(),
-                "message": msg.to_dict(redact=False) if msg else None,
+                "screen": screen.to_dict(redact=False) if screen else None,
+                "message": (
+                    screen.message.to_dict(redact=False)
+                    if isinstance(screen, Screen)
+                    else (screen.to_dict(redact=False) if screen else None)
+                ),
             }
         )
 
@@ -151,6 +157,11 @@ def _message_from_dict(data: dict[str, Any]) -> Message:
         ts_dt = datetime.fromisoformat(ts) if ts else datetime.now(timezone.utc)
     except ValueError:
         ts_dt = datetime.now(timezone.utc)
+    raw_edit = data.get("edit_date")
+    try:
+        edit_dt = datetime.fromisoformat(raw_edit) if raw_edit else None
+    except ValueError:
+        edit_dt = None
     return Message(
         id=int(data.get("id", 0)),
         text=str(data.get("text", "")),
@@ -159,4 +170,5 @@ def _message_from_dict(data: dict[str, Any]) -> Message:
         from_=from_,
         out=bool(data.get("out", False)),
         reply_to=data.get("reply_to"),
+        edit_date=edit_dt,
     )

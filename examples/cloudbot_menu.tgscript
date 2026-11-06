@@ -1,0 +1,25 @@
+# Drive the LIVE cloud-bot (@B_Rsbot) menu, button-first.
+#
+# This bot sends Telegram *rich* messages (send_rich_message -> InputRichMessage).
+# An MTProto client receives those as an EMPTY text plus a full inline keyboard:
+# measured on 2026-11-05, 0 of 870 replies carried any text to a non-Telegram
+# client. So `expect --contains` can NEVER pass here — every assertion below
+# targets the button set, and every navigation tap should classify as `edited`
+# (the bot edits the message it already sent, keeping its id).
+
+send /start
+expect --buttons-at-least 1
+expect --has-button "📦 المساحات"
+capture --as menu
+
+# Enter the workspaces list (an in-place edit: same id, new buttons).
+tap --label "📦 المساحات"
+expect --buttons-at-least 1
+expect --has-button "📦 test"
+capture --as workspaces
+
+# Enter the workspace itself (another in-place edit).
+tap --label "📦 test"
+expect --buttons-at-least 1
+expect --has-button "🔌 المنافذ"
+capture --as workspace

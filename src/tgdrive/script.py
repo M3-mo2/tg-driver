@@ -9,9 +9,13 @@ Grammar (one step per line; ``#`` starts a comment; blank lines ignored)::
     send  <text>                      # text may be quoted or taken verbatim
     tap   --index N | --label "…" [--mutating]
     expect --contains "…" | --not-contains "…"
-           | --buttons N | --buttons-at-least N | --has-button "…"
+           | --buttons N | --button-count N | --buttons-at-least N
+           | --has-button "…" | --no-button "…"
     capture --as <name>
-    wait  [--match "…"] [--regex "…"] [--timeout N]
+    screen                            # print the current screen, buttons and all
+    wait  [--changed] [--contains "…"] [--has-button "…"] [--no-button "…"]
+          [--button-count N] [--buttons-at-least N]
+          [--match "…"] [--regex "…"] [--timeout N]
     sleep <seconds>
 
 The parser is pure (no I/O, no driver) so it can be unit-tested on strings. The
@@ -27,9 +31,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tgdrive.core.errors import NoReply, Refused, ScriptError
+from tgdrive.core.errors import NoChange, NoReply, Refused, ScriptError, TelegramRefused
 
-KNOWN_STEPS = {"send", "tap", "expect", "capture", "wait", "sleep"}
+KNOWN_STEPS = {"send", "tap", "expect", "capture", "screen", "wait", "sleep"}
 
 
 @dataclass(slots=True)
@@ -47,6 +51,7 @@ class StepResult:
     ok: bool
     detail: str = ""
     no_reply: bool = False
+    outcome: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -55,6 +60,7 @@ class StepResult:
             "ok": self.ok,
             "detail": self.detail,
             "no_reply": self.no_reply,
+            "outcome": self.outcome,
         }
 
 
@@ -159,20 +165,34 @@ def parse_step(raw_line: str, line_no: int) -> Step | None:
         flags = _parse_flags(
             tokens,
             line_no=line_no,
-            allowed={"contains", "not-contains", "buttons", "buttons-at-least", "has-button"},
+            allowed={
+                "contains",
+                "not-contains",
+                "buttons",
+                "button-count",
+                "buttons-at-least",
+                "has-button",
+                "no-button",
+            },
         )
         if len(flags) != 1:
             raise ScriptError(
-                f"line {line_no}: 'expect' needs exactly one assertion "
-                "(one of --contains, --not-contains, --buttons, --buttons-at-least, --has-button)"
+                f"line {line_no}: 'expect' needs exactly one assertion (one of "
+                "--contains, --not-contains, --buttons, --button-count, "
+                "--buttons-at-least, --has-button, --no-button)"
             )
-        for flag in ("buttons", "buttons-at-least"):
+        for flag in ("buttons", "button-count", "buttons-at-least"):
             if flag in flags:
                 flags[flag] = _require_int(flags[flag], line_no=line_no, flag=flag)
-        for flag in ("contains", "not-contains", "has-button"):
+        for flag in ("contains", "not-contains", "has-button", "no-button"):
             if flag in flags and not isinstance(flags[flag], str):
                 raise ScriptError(f"line {line_no}: --{flag} expects a value")
         return Step(kind="expect", args=flags, raw=stripped, line_no=line_no)
+
+    if verb == "screen":
+        if _rest_after_verb(line):
+            raise ScriptError(f"line {line_no}: 'screen' takes no arguments")
+        return Step(kind="screen", args={}, raw=stripped, line_no=line_no)
 
     if verb == "capture":
         flags = _parse_flags(tokens, line_no=line_no, allowed={"as"})
@@ -181,19 +201,43 @@ def parse_step(raw_line: str, line_no: int) -> Step | None:
         return Step(kind="capture", args=flags, raw=stripped, line_no=line_no)
 
     if verb == "wait":
-        flags = _parse_flags(tokens, line_no=line_no, allowed={"match", "regex", "timeout"})
-        if "match" not in flags and "regex" not in flags:
-            raise ScriptError(f"line {line_no}: 'wait' needs --match or --regex")
+        flags = _parse_flags(
+            tokens,
+            line_no=line_no,
+            allowed={
+                "changed",
+                "contains",
+                "has-button",
+                "no-button",
+                "button-count",
+                "buttons-at-least",
+                "match",
+                "regex",
+                "timeout",
+            },
+        )
         if "timeout" in flags:
             try:
                 flags["timeout"] = float(flags["timeout"])
             except (TypeError, ValueError) as exc:
                 raise ScriptError(f"line {line_no}: --timeout expects a number") from exc
         if "regex" in flags:
+            if not isinstance(flags["regex"], str):
+                raise ScriptError(f"line {line_no}: --regex expects a value")
             try:
                 re.compile(flags["regex"])
             except re.error as exc:
                 raise ScriptError(f"line {line_no}: --regex is invalid: {exc}") from exc
+        for flag in ("button-count", "buttons-at-least"):
+            if flag in flags:
+                flags[flag] = _require_int(flags[flag], line_no=line_no, flag=flag)
+        for flag in ("contains", "has-button", "no-button"):
+            if flag in flags and not isinstance(flags[flag], str):
+                raise ScriptError(f"line {line_no}: --{flag} expects a value")
+        # A legacy text wait (--match/--regex) scans for a new message; anything
+        # else — including a bare `wait` — is the screen-change primitive.
+        if "match" not in flags and "regex" not in flags:
+            flags.setdefault("changed", True)
         return Step(kind="wait", args=flags, raw=stripped, line_no=line_no)
 
     raise ScriptError(f"line {line_no}: unhandled step {verb!r}")  # pragma: no cover
@@ -233,11 +277,14 @@ class ScriptRunner:
         self.driver = driver
         self.stop_on_failure = stop_on_failure
         self.results: list[StepResult] = []
+        self._last_outcome: str | None = None
 
     async def run(self, script: Script) -> list[StepResult]:
         self.driver.recorder.event("script-start", path=str(script.path) if script.path else None)
         for step in script.steps:
+            self._last_outcome = None
             result = await self._run_step(step)
+            result.outcome = self._last_outcome or result.outcome
             self.results.append(result)
             self.driver.recorder.result({"action": "script-step", **result.to_dict()})
             if not result.ok and self.stop_on_failure:
@@ -251,8 +298,15 @@ class ScriptRunner:
             raise ScriptError(f"line {step.line_no}: no handler for {step.kind!r}")
         try:
             detail = await handler(step)
+        except NoChange as exc:
+            return StepResult(step.line_no, step.kind, ok=False, detail=str(exc),
+                              no_reply=True, outcome="no_change")
         except NoReply as exc:
-            return StepResult(step.line_no, step.kind, ok=False, detail=str(exc), no_reply=True)
+            return StepResult(step.line_no, step.kind, ok=False, detail=str(exc),
+                              no_reply=True, outcome="no_change")
+        except TelegramRefused as exc:
+            return StepResult(step.line_no, step.kind, ok=False, detail=str(exc),
+                              outcome="refused")
         except Refused as exc:
             return StepResult(step.line_no, step.kind, ok=False, detail=str(exc))
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
@@ -261,9 +315,10 @@ class ScriptRunner:
 
     async def _step_send(self, step: Step) -> str:
         reply = await self.driver.send(step.args["text"])
-        if reply.no_reply:
-            raise NoReply("send produced no reply within the timeout")
-        return f"got {len(reply.messages)} reply(ies)"
+        if reply.outcome == "no_change":
+            raise NoChange("send produced no screen change within the timeout")
+        self._last_outcome = reply.outcome
+        return f"screen {reply.outcome} ({len(reply.messages)} message(s))"
 
     async def _step_tap(self, step: Step) -> str:
         reply = await self.driver.tap(
@@ -271,12 +326,13 @@ class ScriptRunner:
             label=step.args.get("label"),
             mutating=step.args.get("mutating", False),
         )
-        if reply.no_reply:
-            raise NoReply("tap produced no reply within the timeout")
-        return f"got {len(reply.messages)} reply(ies)"
+        if reply.outcome == "no_change":
+            raise NoChange("tap produced no screen change within the timeout")
+        self._last_outcome = reply.outcome
+        return f"tap {reply.outcome}"
 
     async def _step_expect(self, step: Step) -> str:
-        screen = self.driver.last_screen()
+        screen = self.driver.screen()
         if screen is None:
             raise Refused("expect: no screen received yet")
         args = step.args
@@ -294,6 +350,13 @@ class ScriptRunner:
                     f"expected exactly {args['buttons']} button(s), got {len(screen.buttons)}"
                 )
             return f"{args['buttons']} button(s)"
+        if "button-count" in args:
+            if len(screen.buttons) != args["button-count"]:
+                raise Refused(
+                    f"expected exactly {args['button-count']} button(s), "
+                    f"got {len(screen.buttons)}"
+                )
+            return f"button-count {args['button-count']}"
         if "buttons-at-least" in args:
             if len(screen.buttons) < args["buttons-at-least"]:
                 raise Refused(
@@ -308,14 +371,34 @@ class ScriptRunner:
                     f"expected a button labelled {args['has-button']!r}; found [{labels}]"
                 )
             return f"has-button {args['has-button']!r}"
+        if "no-button" in args:
+            if screen.has_button(args["no-button"]):
+                raise Refused(f"expected no button labelled {args['no-button']!r}")
+            return f"no-button {args['no-button']!r}"
         raise ScriptError("unreachable: expect with no assertion")  # pragma: no cover
 
     async def _step_capture(self, step: Step) -> str:
         self.driver.capture(step.args["as"])
         return f"captured as {step.args['as']}"
 
+    async def _step_screen(self, step: Step) -> str:
+        screen = self.driver.screen()
+        if screen is None:
+            raise Refused("screen: nothing has been received yet")
+        return render_screen(screen)
+
     async def _step_wait(self, step: Step) -> str:
         args = step.args
+        if args.get("changed"):
+            screen = await self.driver.wait_changed(
+                contains=args.get("contains"),
+                has_button=args.get("has-button"),
+                no_button=args.get("no-button"),
+                button_count=args.get("button-count"),
+                buttons_at_least=args.get("buttons-at-least"),
+                timeout=args.get("timeout"),
+            )
+            return f"screen changed ({screen.id}, {len(screen.buttons)} button(s))"
         msg = await self.driver.wait_text(
             contains=args.get("match"),
             regex=args.get("regex"),
@@ -326,6 +409,29 @@ class ScriptRunner:
     async def _step_sleep(self, step: Step) -> str:
         await asyncio.sleep(step.args["seconds"])
         return f"slept {step.args['seconds']}s"
+
+
+def render_screen(screen) -> str:
+    """A one-line-then-buttons rendering that always shows the button set.
+
+    This exists because a bot may convey its entire screen through buttons with
+    no text at all — the buttons must be visible even when ``text`` is empty.
+    """
+
+    head = f"[{screen.id}] {screen.text}"
+    if screen.edit_date:
+        head += f" (edited {screen.edit_date.isoformat()})"
+    lines = [head]
+    for b in screen.buttons:
+        extra = ""
+        if b.data is not None:
+            extra = f" data={b.data!r}"
+        elif b.url:
+            extra = f" url={b.url}"
+        lines.append(f"    ({b.index}) {b.label} [{b.kind}]{extra}")
+    if not screen.buttons:
+        lines.append("    (no buttons)")
+    return "\n".join(lines)
 
 
 def _failure_for(step: Step, result: StepResult) -> Refused:
