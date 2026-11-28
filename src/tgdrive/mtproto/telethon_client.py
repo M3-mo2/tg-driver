@@ -76,18 +76,54 @@ _TEXT_ATTRS = (
     "value",
 )
 
+#: Inline nodes that carry their words directly under ``text``.
+_TEXT_LEAVES = (
+    "textplain", "textbold", "textitalic", "textunderline", "textstrike",
+    "textfixed", "textcode", "textsubscript", "textsuperscript", "textmark",
+    "textmention", "texthashtag", "textcashtag", "textbotcommand", "textemail",
+    "texturl", "textphone", "textdate", "textmath", "textanchor",
+)
+
+#: Nodes whose content is a list of child nodes under ``texts``.
+_TEXT_LISTS = ("textconcat", "textwithentities")
+
+#: Block nodes: a builder for the line(s) they contribute.
+_BLOCK_SEPARATORS = {
+    "pageblockdivider": "──────────",
+    "pageblockanchor": "",
+}
+
+
+def _kind(node: Any) -> str:
+    """The node's own tag, lowercased, however the node carries it.
+
+    A ``to_dict`` result keys it under ``_``; a Telethon object is named after its class; a
+    plain object may carry ``_`` as an attribute. One fact, three carriers.
+    """
+    if isinstance(node, dict):
+        tag = node.get("_") or node.get("type") or ""
+    else:
+        tag = (getattr(node, "_", None) or getattr(node, "type", None)
+               or type(node).__name__)
+    return str(tag).replace("TL", "", 1).lower() if tag else ""
+
+
+def _attr(node: Any, name: str) -> Any:
+    """One field, from a dict by key or from an object by attribute."""
+    if isinstance(node, dict):
+        return node.get(name)
+    return getattr(node, name, None)
+
 
 def _flatten(node: Any, depth: int = 0) -> str:
-    """Best-effort plain text from any Telethon rich node, without duplicating content.
+    """The visible text of any rich node, tag by tag.
 
-    A rich block's ``text`` is sometimes a plain string (a heading) and sometimes a LIST of
-    inline nodes, mixed freely: ``[{"type": "bold", "text": "Label:"}, " 500 points"]``.
-    Treating only the string case as text made every paragraph inside a blockquote flatten
-    to nothing, so a card-rich screen read as its heading alone. Mapping a dict through
-    ``getattr`` also loses its keys on some Telethon builds, so dicts are read by key.
+    A list is concatenated with no separator (inline runs), except list items, which are
+    lines of their own. Nothing is dropped silently: an unrecognised node falls back to the
+    attribute probe so new Telegram nodes degrade to the old behaviour.
     """
 
-    if node is None or depth > 6:
+    if node is None or depth > 12:
         return ""
     if isinstance(node, str):
         return node
@@ -95,13 +131,45 @@ def _flatten(node: Any, depth: int = 0) -> str:
         return str(node)
     if isinstance(node, (list, tuple)):
         return "".join(_flatten(x, depth + 1) for x in node)
+
+    kind = _kind(node)
+
+    # -- inline -------------------------------------------------------------
+    if kind in _TEXT_LISTS:
+        parts = _attr(node, "texts") or []
+        return "".join(_flatten(p, depth + 1) for p in parts)
+    if kind in _TEXT_LEAVES:
+        inner = _attr(node, "text")
+        if isinstance(inner, str):
+            return inner
+        return _flatten(inner, depth + 1)
+
+    # -- blocks -------------------------------------------------------------
+    if kind == "pageblocklist":
+        lines = [_flatten(item, depth + 1) for item in _attr(node, "items") or []]
+        return "\n".join(line for line in lines if line)
+    if kind == "pageblocktable":
+        rows = []
+        for row in _attr(node, "rows") or []:
+            cells = _attr(row, "cells") or row
+            rows.append(" | ".join(_flatten(c, depth + 1) for c in cells))
+        return "\n".join(rows)
+    if kind in _BLOCK_SEPARATORS:
+        return _BLOCK_SEPARATORS[kind]
+    if kind.startswith("pageblock"):
+        # paragraph, heading, quote, details, preformatted, photo/video caption: the body
+        # is under ``blocks`` for the container kinds and under ``text`` for the leaves.
+        body = _flatten(_attr(node, "text"), depth + 1)
+        if not body:
+            inner = _attr(node, "blocks")
+            lines = [_flatten(b, depth + 1) for b in inner or []]
+            body = "\n".join(line for line in lines if line)
+        if not body:
+            body = _flatten(_attr(node, "caption"), depth + 1)
+        return body
+
+    # -- anything else: the old probe, which never returns None ------------
     if isinstance(node, dict):
-        # A details section is a label and a body; returning either alone is a lie about
-        # what the user sees, so both are kept, label first.
-        if node.get("type") == "details":
-            label = _flatten(node.get("summary"), depth + 1).strip()
-            inner = _flatten(node.get("blocks"), depth + 1).strip()
-            return "\n".join(part for part in (label, inner) if part)
         for attr in _TEXT_ATTRS:
             got = _flatten(node[attr], depth + 1) if attr in node else ""
             if got.strip():
@@ -112,8 +180,6 @@ def _flatten(node: Any, depth: int = 0) -> str:
         value = getattr(node, attr, None)
         if value is None:
             continue
-        # A list is not a leaf: recurse into it instead of skipping it, and keep
-        # looking at the other attributes when it flattens to whitespace.
         if isinstance(value, (str, list, tuple, int, float)) or hasattr(value, "__dict__"):
             got = _flatten(value, depth + 1)
             if got.strip():
@@ -134,9 +200,11 @@ def _visible_text(msg: Any) -> str:
     rich = getattr(msg, "rich_message", None)
     if rich is None:
         return ""
-    blocks = getattr(rich, "blocks", None) or []
     lines: list[str] = []
-    for block in blocks:
+    title = _flatten(_attr(rich, "title")).strip()
+    if title:
+        lines.append(title)
+    for block in _attr(rich, "blocks") or []:
         got = _flatten(block).strip()
         if got:
             lines.append(got)
