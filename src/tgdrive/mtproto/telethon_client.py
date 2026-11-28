@@ -67,6 +67,7 @@ _TEXT_ATTRS = (
     "rows",
     "cells",
     "parts",
+    "blocks",   # a quote, a list or a details section nests its content here
     "caption",
     "title",
     "content",
@@ -77,7 +78,14 @@ _TEXT_ATTRS = (
 
 
 def _flatten(node: Any, depth: int = 0) -> str:
-    """Best-effort plain text from any Telethon rich node, without duplicating content."""
+    """Best-effort plain text from any Telethon rich node, without duplicating content.
+
+    A rich block's ``text`` is sometimes a plain string (a heading) and sometimes a LIST of
+    inline nodes, mixed freely: ``[{"type": "bold", "text": "Label:"}, " 500 points"]``.
+    Treating only the string case as text made every paragraph inside a blockquote flatten
+    to nothing, so a card-rich screen read as its heading alone. Mapping a dict through
+    ``getattr`` also loses its keys on some Telethon builds, so dicts are read by key.
+    """
 
     if node is None or depth > 6:
         return ""
@@ -87,16 +95,28 @@ def _flatten(node: Any, depth: int = 0) -> str:
         return str(node)
     if isinstance(node, (list, tuple)):
         return "".join(_flatten(x, depth + 1) for x in node)
+    if isinstance(node, dict):
+        # A details section is a label and a body; returning either alone is a lie about
+        # what the user sees, so both are kept, label first.
+        if node.get("type") == "details":
+            label = _flatten(node.get("summary"), depth + 1).strip()
+            inner = _flatten(node.get("blocks"), depth + 1).strip()
+            return "\n".join(part for part in (label, inner) if part)
+        for attr in _TEXT_ATTRS:
+            got = _flatten(node[attr], depth + 1) if attr in node else ""
+            if got.strip():
+                return got
+        return ""
 
     for attr in _TEXT_ATTRS:
         value = getattr(node, attr, None)
         if value is None:
             continue
-        if isinstance(value, str):
-            return value
-        if isinstance(value, (list, tuple, int, float)) or hasattr(value, "__dict__"):
+        # A list is not a leaf: recurse into it instead of skipping it, and keep
+        # looking at the other attributes when it flattens to whitespace.
+        if isinstance(value, (str, list, tuple, int, float)) or hasattr(value, "__dict__"):
             got = _flatten(value, depth + 1)
-            if got:
+            if got.strip():
                 return got
     return ""
 
